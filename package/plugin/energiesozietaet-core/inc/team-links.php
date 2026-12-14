@@ -6,8 +6,9 @@
  *
  * Erkannt werden die vollen Post-Titel der Team-Mitglieder sowie
  * Varianten ohne akademische Titel (z. B. "Sven-Joachim Otto" für
- * "Prof. Dr. Sven-Joachim Otto"). Bereits verlinkte Namen (innerhalb
- * von <a>…</a>) bleiben unangetastet.
+ * "Prof. Dr. Sven-Joachim Otto"), jeweils auch mit Mittelinitialen vor
+ * dem Nachnamen ("Vanessa I. Wolfschaffner"). Bereits verlinkte Namen
+ * (innerhalb von <a>…</a>) bleiben unangetastet.
  *
  * @package Energiesozietaet_Core
  */
@@ -49,6 +50,28 @@ function esc_team_link_map() {
 }
 
 /**
+ * Suchmuster für eine Namensvariante: Wörter durch beliebige Leerzeichen
+ * getrennt (auch geschützte, als Zeichen oder &nbsp;), vor dem Nachnamen
+ * bis zu drei optionale Mittelinitialen wie "I." oder "M.-L.".
+ */
+function esc_team_name_pattern( $name ) {
+	static $cache = array();
+	if ( isset( $cache[ $name ] ) ) { return $cache[ $name ]; }
+	$words = preg_split( '/\s+/u', trim( $name ) );
+	$last  = preg_quote( array_pop( $words ), '/' );
+	$sp    = '(?:[\s\x{00A0}]|&nbsp;|&#160;)+';
+	$head  = implode( $sp, array_map( function ( $w ) { return preg_quote( $w, '/' ); }, $words ) );
+	$core  = '' === $head ? $last : $head . '(?:' . $sp . '\p{Lu}\.(?:-\p{Lu}\.)?){0,3}' . $sp . $last;
+	return $cache[ $name ] = '/(?<![\p{L}\p{N}\p{M}-])' . $core . '(?![\p{L}\p{N}\p{M}-])/u';
+}
+
+/** Linktext auf die Grundform bringen: Leerzeichen vereinheitlichen, Mittelinitialen entfernen. */
+function esc_team_name_plain( $text ) {
+	$t = trim( preg_replace( '/(?:[\s\x{00A0}]|&nbsp;|&#160;)+/u', ' ', wp_strip_all_tags( $text ) ) );
+	return preg_replace( '/(?<=\s)(?:\p{Lu}\.(?:-\p{Lu}\.)?\s+)+(?=\S+$)/u', '', $t );
+}
+
+/**
  * Slug → URL-Karte (post_name plus Variante ohne Titel-Präfix dr-/prof-dr-).
  */
 function esc_team_slug_map() {
@@ -85,7 +108,7 @@ function esc_rewrite_team_hrefs( $html ) {
 		'/<a\b[^>]*href="mailto:[^"]*"[^>]*>(.*?)<\/a>/is',
 		function ( $m ) {
 			$names = esc_team_link_map();
-			$plain = trim( wp_strip_all_tags( $m[1] ) );
+			$plain = esc_team_name_plain( $m[1] );
 			if ( isset( $names[ $plain ] ) ) {
 				return '<a class="es-team-link" href="' . esc_url( $names[ $plain ] ) . '">' . $m[1] . '</a>';
 			}
@@ -101,7 +124,7 @@ function esc_rewrite_team_hrefs( $html ) {
 			$slugs = esc_team_slug_map();
 			// 1) Über den Linktext (robust gegen Slug-Abweichungen/Tippfehler)
 			$names = esc_team_link_map();
-			$plain = trim( wp_strip_all_tags( $text ) );
+			$plain = esc_team_name_plain( $text );
 			$url   = isset( $names[ $plain ] ) ? $names[ $plain ] : '';
 			// 2) Über den Slug (direkt, ohne Titel-Präfix, alte ue/oe/ae-Schreibweise)
 			if ( ! $url ) {
@@ -148,14 +171,18 @@ function esc_link_team_names( $html ) {
 		// Teilen des Namens).
 		$tokens = array();
 		foreach ( $map as $name => $url ) {
-			if ( false === strpos( $part, $name ) ) { continue; }
+			// Schneller Vorfilter über den Nachnamen; Mittelinitialen und
+			// geschützte Leerzeichen deckt das Suchmuster ab.
+			$words = preg_split( '/\s+/u', $name );
+			if ( false === strpos( $part, (string) end( $words ) ) ) { continue; }
 			// Ganzwort-Treffer (case-sensitiv – Slugs in URLs sind
-			// kleingeschrieben und werden so nie getroffen).
+			// kleingeschrieben und werden so nie getroffen). Verlinkt wird
+			// der Name so, wie er im Text steht.
 			$part = preg_replace_callback(
-				'/(?<![\p{L}\p{N}\p{M}-])' . preg_quote( $name, '/' ) . '(?![\p{L}\p{N}\p{M}-])/u',
-				function () use ( &$tokens, $name, $url ) {
+				esc_team_name_pattern( $name ),
+				function ( $hit ) use ( &$tokens, $url ) {
 					$key = "\x1A" . count( $tokens ) . "\x1A";
-					$tokens[ $key ] = '<a class="es-team-link" href="' . esc_url( $url ) . '">' . $name . '</a>';
+					$tokens[ $key ] = '<a class="es-team-link" href="' . esc_url( $url ) . '">' . $hit[0] . '</a>';
 					return $key;
 				},
 				$part
